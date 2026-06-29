@@ -1,8 +1,15 @@
-% hest.sty -- robust single-file package that reads external hest.txt
-% Version 1.6a: add configurable vertical spacing and centering
-\ProvidesPackage{hest}[2026/01/12 v1.0 Read external ASCII art (with spacing)]
+% hest.sty -- v2: blink in RGB colors (uses animate)
+% Version 2.0: adds RGB blinking animation for the ASCII art
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{hest}[2026/01/15 v2.0 Read external ASCII art + RGB blink]
 
-\RequirePackage{fancyvrb}
+% core requirements
+\RequirePackage{fancyvrb} % for \VerbatimInput
+\RequirePackage{xcolor}   % for colors
+\RequirePackage{calc}     % for width calculations
+
+% animation support; allow driver options via package options forwarded by user
+\RequirePackage{animate}
 
 % file containing the ASCII art; change if you want a different name/path
 \newcommand{\hestfile}{hest.txt}
@@ -11,21 +18,168 @@
 \newlength{\hestsep}
 \setlength{\hestsep}{0.1\baselineskip} % default gap; change as needed
 
-% main command: prints the art centered, with vertical gaps
+% configurable width of the ASCII art box (fraction of \linewidth)
+\newlength{\hest@width}
+\setlength{\hest@width}{0.6\linewidth} % default; user can change with \setlength{\hest@width}{...}
+
+% ------------------------------------------------------
+% speed options (inspired by bxblink): user can pass one of the option names
+\newif\ifhest@speedset
+\newcount\hest@speed
+\hest@speed=3 % default normalspeed
+
+\DeclareOption{veryslow}{\hest@speed=1 \hest@speedsettrue}
+\DeclareOption{slow}{\hest@speed=2 \hest@speedsettrue}
+\DeclareOption{normalspeed}{\hest@speed=3 \hest@speedsettrue}
+\DeclareOption{fast}{\hest@speed=4 \hest@speedsettrue}
+\DeclareOption{veryfast}{\hest@speed=5 \hest@speedsettrue}
+
+\ExecuteOptions{normalspeed} 
+\ProcessOptions\relax
+
+\ifcase\hest@speed\or
+  \def\hest@rshow{0.444}%
+  \def\hest@rhide{1.333}%
+  \def\hest@rshox{0.889}%
+\or
+  \def\hest@rshow{0.667}%
+  \def\hest@rhide{2}%
+  \def\hest@rshox{1.333}%
+\or
+  \def\hest@rshow{1.333}%
+  \def\hest@rhide{4}%
+  \def\hest@rshox{2.667}%
+\or
+  \def\hest@rshow{2.667}%
+  \def\hest@rhide{8}%
+  \def\hest@rshox{5.333}%
+\or
+  \def\hest@rshow{4}%
+  \def\hest@rhide{12}%
+  \def\hest@rshox{8}%
+\fi
+
+% ------------------------------------------------------
+% Internal boxes to hold the ASCII art (one monochrome master,
+% and colorized copies for R/G/B)
+\newsavebox{\hest@boxmaster}
+\newsavebox{\hest@boxr}
+\newsavebox{\hest@boxg}
+\newsavebox{\hest@boxb}
+
+% Helper to read the file into a savebox using VerbatimInput
+% We create the master box in a \lrbox so the verbatim content is captured.
+\newcommand{\hest@makemasterbox}{%
+  % Use a minipage to constrain width so lines wrap same in all boxes
+  \sbox{\hest@boxmaster}{%
+    \begin{minipage}{\hest@width}%
+      \ttfamily
+      \VerbatimInput{\hestfile}%
+    \end{minipage}%
+  }%
+}
+
+% Create colored boxes from the master by typesetting the master inside color groups.
+% We must typeset the content under the color declarations; copying the master box as-is
+% will already carry its typeset content; easiest approach: re-run VerbatimInput inside
+% the color group to guarantee coloring. This avoids color not affecting preboxed content.
+% (We therefore read the file 3 additional times; cost is small.)
+\newcommand{\hest@makecolorboxes}{%
+  \sbox{\hest@boxr}{%
+    \begin{minipage}{\hest@width}%
+      \ttfamily\color{red}%
+      \VerbatimInput{\hestfile}%
+    \end{minipage}%
+  }%
+  \sbox{\hest@boxg}{%
+    \begin{minipage}{\hest@width}%
+      \ttfamily\color{green!60!black}%
+      \VerbatimInput{\hestfile}%
+    \end{minipage}%
+  }%
+  \sbox{\hest@boxb}{%
+    \begin{minipage}{\hest@width}%
+      \ttfamily\color{blue}%
+      \VerbatimInput{\hestfile}%
+    \end{minipage}%
+  }%
+}
+
+% ------------------------------------------------------
+% Non-blinking command: same visual as your original \hest
 \DeclareRobustCommand{\hest}{%
   \par
-  \vspace{\hestsep}% space above
+  \vspace{\hestsep}%
   \begin{center}%
-    \begin{minipage}{0.6\linewidth}%
+    \begin{minipage}{\hest@width}%
       \ttfamily
       \VerbatimInput{\hestfile}%
     \end{minipage}%
   \end{center}%
-  \vspace{\hestsep}% space below
+  \vspace{\hestsep}%
   \par
 }
 
-% environment version
 \newenvironment{hestenv}{\par\hest\par}{}
 
+% ------------------------------------------------------
+% Blinking command (RGB cycle). Uses animateinline to produce 3 colored frames.
+% If \StopBlink is defined, behavior matches bxblink:
+%  - if \StopBlink is undefined: animate (default)
+%  - if \StopBlink=0: use blank / hidden frame (we provide empty box)
+%  - else: show static original (non-blinking) content
+%
+% We'll create boxes then feed them to animateinline.
+\DeclareRobustCommand{\hestblink}{%
+  \par
+  \vspace{\hestsep}%
+  \begin{center}%
+    % prepare boxes (reads file multiple times to ensure coloring)
+    \hest@makemasterbox
+    \hest@makecolorboxes
+    % determine heights/widths to reserve consistent frame size by using the master box dims
+    \begingroup
+      \setbox0=\hbox{\usebox{\hest@boxmaster}}%
+      \edef\hest@wd{\the\wd0}%
+      \edef\hest@ht{\\ht0}%
+      \edef\hest@dp{\the\dp0}%
+    \makebox[0pt][c]{% center group; animateinline will typeset boxes in place
+      % animate frames
+      \ifx\StopBlink\@undefined
+        \begin{animateinline}[autoplay,loop]{\hest@rshow}%
+          % frame 1: red
+          \framebox[\hest@wd][c]{\raisebox{0pt}[\hest@ht][\hest@dp]{\usebox{\hest@boxr}}}%
+          \newframe[\hest@rhide]%
+          % frame 2: green
+          \framebox[\hest@wd][c]{\raisebox{0pt}[\hest@ht][\hest@dp]{\usebox{\hest@boxg}}}%
+          \newframe[\hest@rshox]%
+          % frame 3: blue
+          \framebox[\hest@wd][c]{\raisebox{0pt}[\hest@ht][\hest@dp]{\usebox{\hest@boxb}}}%
+        \end{animateinline}%
+      \else
+        % \StopBlink is defined: follow bxblink convention
+        \ifnum\StopBlink=0
+          % show an empty box (hidden frame)
+          \framebox[\hest@wd][c]{\rule{0pt}{\hest@ht}}%
+        \else
+          % show static (master) content
+          \framebox[\hest@wd][c]{\raisebox{0pt}[\hest@ht][\hest@dp]{\usebox{\hest@boxmaster}}}%
+        \fi
+      \fi
+    }% end makebox
+    \endgroup
+  \end{center}%
+  \vspace{\hestsep}%
+  \par
+  }
+\newenvironment{hestblinkenv}{\par\hestblink\par}{}
+
+% ------------------------------------------------------
+% Utility commands for users:
+% - \hestsetfile{<path>} to change filename
+% - \hestsetwidth{<len>} to set box width (e.g., 0.8\linewidth)
+\newcommand{\hestsetfile}[1]{\renewcommand{\hestfile}{#1}}
+\newcommand{\hestsetwidth}[1]{\setlength{\hest@width}{#1}}
+
+% End of package
 \endinput
